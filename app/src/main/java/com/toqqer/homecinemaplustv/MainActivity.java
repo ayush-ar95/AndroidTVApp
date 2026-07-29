@@ -275,11 +275,11 @@
             webView.addJavascriptInterface(new NativeBridge(), "NativeBridge");
             WebView.setWebContentsDebuggingEnabled(true);
 //              webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/@Gundu99/f");
-            webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/");
+            // webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/");
 
             // Cookie-auth (#3095/#3145): start caching the STB JWT from the WebView.
             startJwtSync();
-//          webView.loadUrl("https://homecinemaplus.tv/");
+         webView.loadUrl("https://homecinemaplus.tv/");
 //            webView.loadUrl("https://toqqer.com/ui/@LimpopoTv/f");
 //            webView.loadUrl("https://live.flixlocal.com/ui/");
 
