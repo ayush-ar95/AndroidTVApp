@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Soft brand-red radial glow behind the splash logo (fades to transparent).
+     Mirrors the update modal's glowing-center depth cue, in Home Cinema red. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:type="radial"
+        android:gradientRadius="300dp"
+        android:centerX="0.5"
+        android:centerY="0.5"
+        android:startColor="#4DE12626"
+        android:centerColor="#1FE12626"
+        android:endColor="#00E12626" />
+</shape>

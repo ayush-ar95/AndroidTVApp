@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash windowBackground (system-splash phase before onCreate draws):
+     #0F0F0F + soft red glow + enlarged Home Cinema monogram, all centered.
+     Kept visually consistent with the animated in-activity overlay so there
+     is no size/composition jump when the overlay takes over. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_bg" />
+    <item
+        android:drawable="@drawable/splash_glow"
+        android:width="620dp"
+        android:height="620dp"
+        android:gravity="center" />
+    <item
+        android:drawable="@drawable/splash_logo"
+        android:width="520dp"
+        android:height="293dp"
+        android:gravity="center" />
+</layer-list>

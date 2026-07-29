@@ -20,4 +20,33 @@
         app:show_timeout="3000"
         app:resize_mode="fit"
         app:use_controller="true" />
+
+    <!-- Live overlay: drawn above PlayerView, shown only when isLive=true -->
+    <include layout="@layout/live_player_overlay" />
+
+    <!-- Native splash: Home Cinema logo with a soft glowing center, drawn on top
+         of the WebView. Visible from launch; faded out in onPageCommitVisible()
+         once the web content paints (the web spinner then shows through). -->
+    <FrameLayout
+        android:id="@+id/splash_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/splash_bg">
+
+        <View
+            android:id="@+id/splash_glow"
+            android:layout_width="600dp"
+            android:layout_height="600dp"
+            android:layout_gravity="center"
+            android:background="@drawable/splash_glow" />
+
+        <ImageView
+            android:id="@+id/splash_logo"
+            android:layout_width="520dp"
+            android:layout_height="293dp"
+            android:layout_gravity="center"
+            android:src="@drawable/splash_logo"
+            android:scaleType="fitCenter"
+            android:contentDescription="@string/app_name" />
+    </FrameLayout>
 </FrameLayout>

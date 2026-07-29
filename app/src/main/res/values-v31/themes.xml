@@ -1,0 +1,11 @@
+<resources>
+
+    <!-- Android 12+ uses the system SplashScreen API instead of windowBackground.
+         Brand it: #111 background + Home Cinema icon, so the very first frame
+         after tapping the launcher icon is on-brand, never black/white. -->
+    <style name="Theme.WebViewExoPlayerTVApp" parent="@style/Theme.Leanback">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:windowSplashScreenBackground">@color/splash_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
+    </style>
+</resources>

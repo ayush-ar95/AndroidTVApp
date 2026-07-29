@@ -5,4 +5,23 @@
     <color name="search_opaque">#ffaa3f</color>
     <color name="selected_background">#ffaa3f</color>
     <color name="default_background">#3d3d3d</color>
+
+    <!-- Native splash background (cinematic near-black; transparent logo + glow sit on it) -->
+    <color name="splash_bg">#0F0F0F</color>
+    <!-- Home Cinema brand red used for the splash glow -->
+    <color name="splash_glow_red">#E12626</color>
+
+    <!-- Live player palette (mirrors web /vids-player.component.css live-mode) -->
+    <color name="live_brand_red">#E50914</color>
+    <color name="live_pill_red">#E12626</color>
+    <color name="live_pill_grey">#5A5A5A</color>
+    <color name="live_text_dim">#D0D0D0</color>
+    <color name="live_overlay_dim">#26000000</color>
+    <color name="live_pill_bg">#47000000</color>
+    <color name="live_pill_border">#1FFFFFFF</color>
+    <color name="live_focus_ring">#FFFFFF</color>
+    <color name="live_progress_buffer">#47E50914</color>
+    <color name="live_progress_track">#33FFFFFF</color>
+    <color name="live_scrim_top">#99000000</color>
+    <color name="live_scrim_bottom">#B3000000</color>
 </resources>

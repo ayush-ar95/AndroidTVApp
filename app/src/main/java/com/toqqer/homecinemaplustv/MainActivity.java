@@ -4,6 +4,8 @@
     import android.net.Uri;
     import android.os.Build;
     import android.os.Bundle;
+    import android.os.Handler;
+    import android.os.Looper;
     import android.util.Base64;
     import android.util.Log;
     import android.util.Pair;
@@ -11,12 +13,31 @@
     import android.view.KeyEvent;
     import android.view.View;
     import android.view.WindowManager;
+    import android.view.animation.AlphaAnimation;
+    import android.view.animation.Animation;
+    import android.view.animation.LinearInterpolator;
+    import android.view.animation.DecelerateInterpolator;
+    import android.view.animation.ScaleAnimation;
+    import android.view.animation.AnimationSet;
+    import android.view.animation.AccelerateDecelerateInterpolator;
     import android.webkit.JavascriptInterface;
     import android.webkit.ValueCallback;
     import android.webkit.WebChromeClient;
     import android.webkit.WebSettings;
     import android.webkit.WebView;
     import android.webkit.WebViewClient;
+    import android.widget.Button;
+    import android.widget.ImageButton;
+    import android.widget.ImageView;
+    import android.widget.LinearLayout;
+    import android.widget.TextView;
+
+    import java.io.BufferedReader;
+    import java.io.InputStreamReader;
+    import java.net.HttpURLConnection;
+    import java.net.URL;
+    import java.util.concurrent.ExecutorService;
+    import java.util.concurrent.Executors;
 
     import androidx.annotation.OptIn;
     import androidx.annotation.RequiresApi;
@@ -29,6 +50,11 @@
     import androidx.media3.common.Tracks;
     import androidx.media3.common.util.UnstableApi;
     import androidx.media3.datasource.DefaultHttpDataSource;
+    import androidx.media3.datasource.HttpDataSource;
+    import java.net.CookieHandler;
+    import java.net.CookieManager;
+    import java.net.CookiePolicy;
+    import androidx.media3.datasource.HttpDataSource;
     import androidx.media3.exoplayer.ExoPlaybackException;
     import androidx.media3.exoplayer.ExoPlayer;
     import androidx.media3.exoplayer.dash.DashMediaSource;
@@ -54,12 +80,14 @@
     import com.google.gson.JsonArray;
     import com.google.gson.JsonElement;
     import com.google.gson.JsonObject;
+    import com.google.gson.JsonParser;
 
     import java.lang.reflect.Field;
     import java.util.HashMap;
     import java.util.Map;
     import java.util.UUID;
     import android.widget.PopupWindow;
+    import android.widget.Toast;
 
     public class MainActivity extends Activity {
 
@@ -68,6 +96,13 @@
         private static final String SECURITY_LEVEL_L1 = "L1";
         private static final String SECURITY_LEVEL_L3 = "L3";
         private WebView webView;
+        // Cookie-auth (#3095/#3145): periodically caches the STB JWT from the WebView while browsing,
+        // so it's ready before playback (the WebView is paused during playback and can't be read then).
+        private final android.os.Handler jwtSyncHandler =
+                new android.os.Handler(android.os.Looper.getMainLooper());
+        private View splashOverlay;
+        private View splashGlow;
+        private View splashLogo;
         private PlayerView playerView;
         private ExoPlayer exoPlayer;
         private android.content.SharedPreferences drmPrefs;
@@ -91,10 +126,77 @@
         private long lastPlayTimestamp = 0;
         private boolean isActivelyPlaying = false;
 
+        // ===== Live stream state =====
+        private boolean currentIsLive = false;
+        private View liveOverlayRoot;
+        private View liveTopBar;
+        private View liveBottomBar;
+        private View liveCenterPlayLayer;
+        private View liveEndedLayer;
+        private ImageButton liveBackBtn;
+        private ImageButton livePlayPauseBtn;
+        private ImageButton liveVolumeBtn;
+        private ImageButton liveCenterPlayBtn;
+        private Button liveIndicatorBtn;
+        private Button liveEndedBackBtn;
+        private TextView liveTitleText;
+        private TextView liveTimeText;
+        private TextView liveEndedTitle;
+        private TextView liveEndedChannel;
+        private TextView liveViewersCount;
+        private View liveViewersPill;
+        private final Handler liveHideHandler = new Handler(Looper.getMainLooper());
+        private static final long LIVE_AUTO_HIDE_MS = 3000L;
+        private boolean liveControlsVisible = false;
+        private Animation liveDotPulse;
+        private final Handler liveViewerHandler = new Handler(Looper.getMainLooper());
+        private static final long LIVE_VIEWER_POLL_MS = 15_000L;
+        private ExecutorService liveViewerExecutor;
+
         interface DrmInitDataCallback {
             @UnstableApi
             void onSuccess(DrmInitData drmInitData);
             void onError(Exception e);
+        }
+
+        /** Entrance (logo fade + scale-in) and idle glow "breathing" pulse. */
+        private void startSplashAnimation() {
+            if (splashLogo != null) {
+                splashLogo.setAlpha(0f);
+                splashLogo.setScaleX(0.9f);
+                splashLogo.setScaleY(0.9f);
+                splashLogo.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setDuration(550)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .start();
+            }
+            if (splashGlow != null) {
+                ScaleAnimation scale = new ScaleAnimation(
+                        0.9f, 1.12f, 0.9f, 1.12f,
+                        Animation.RELATIVE_TO_SELF, 0.5f,
+                        Animation.RELATIVE_TO_SELF, 0.5f);
+                scale.setDuration(1800);
+                scale.setRepeatCount(Animation.INFINITE);
+                scale.setRepeatMode(Animation.REVERSE);
+                AlphaAnimation alpha = new AlphaAnimation(0.45f, 0.95f);
+                alpha.setDuration(1800);
+                alpha.setRepeatCount(Animation.INFINITE);
+                alpha.setRepeatMode(Animation.REVERSE);
+                AnimationSet set = new AnimationSet(false);
+                set.setInterpolator(new AccelerateDecelerateInterpolator());
+                set.addAnimation(scale);
+                set.addAnimation(alpha);
+                splashGlow.startAnimation(set);
+            }
+        }
+
+        /** Fade out the native splash overlay once the web content is visible. */
+        private void hideSplash() {
+            if (splashOverlay != null && splashOverlay.getVisibility() != View.GONE) {
+                if (splashGlow != null) splashGlow.clearAnimation();
+                splashOverlay.animate().alpha(0f).setDuration(300)
+                        .withEndAction(() -> splashOverlay.setVisibility(View.GONE)).start();
+            }
         }
 
         @UnstableApi
@@ -105,6 +207,13 @@
             setContentView(R.layout.activity_main);
 
             Log.d(TAG, "onCreate: Initializing MainActivity");
+
+            // Playback cookie-auth (#3095/#3145): install a JVM-wide cookie jar so the sign call and
+            // ExoPlayer's DefaultHttpDataSource share the signed media cookie via CookieHandler.
+            // Independent of the WebView's own (android.webkit) cookie store, so no interference.
+            if (CookieHandler.getDefault() == null) {
+                CookieHandler.setDefault(new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER));
+            }
 
             // Initialize encrypted shared preferences for secure DRM storage
             try {
@@ -120,6 +229,12 @@
             } catch (Exception e) {
                 Log.e(TAG, "Failed to initialize EncryptedSharedPreferences", e);
             }
+
+            // Native splash overlay (drawn on top of the WebView until it paints)
+            splashOverlay = findViewById(R.id.splash_overlay);
+            splashGlow = findViewById(R.id.splash_glow);
+            splashLogo = findViewById(R.id.splash_logo);
+            startSplashAnimation();
 
             // Setup WebView
             webView = findViewById(R.id.web_view);
@@ -141,16 +256,35 @@
                     view.loadUrl(url);
                     return true;
                 }
+
+                // First committed paint of the web page -> the web spinner is now
+                // visible, so hand off from the native splash to it.
+                @Override
+                public void onPageCommitVisible(WebView view, String url) {
+                    hideSplash();
+                }
+
+                // Backstop in case onPageCommitVisible is missed.
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    hideSplash();
+                }
             });
             webView.setWebChromeClient(new WebChromeClient());
             webView.addJavascriptInterface(new WebAppInterface(this), "AndroidTV");
             webView.addJavascriptInterface(new NativeBridge(), "NativeBridge");
             WebView.setWebContentsDebuggingEnabled(true);
-            //  webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/@Gundu99/f");
-//            webView.loadUrl("https://dev.toqqer.com/toqqer/static/demo-ui/");
-          webView.loadUrl("https://homecinemaplus.tv/");
+//              webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/@Gundu99/f");
+            webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/");
+
+            // Cookie-auth (#3095/#3145): start caching the STB JWT from the WebView.
+            startJwtSync();
+//          webView.loadUrl("https://homecinemaplus.tv/");
 //            webView.loadUrl("https://toqqer.com/ui/@LimpopoTv/f");
 //            webView.loadUrl("https://live.flixlocal.com/ui/");
+
+            // Setup Live overlay (initially hidden; shown only when isLive=true)
+            setupLiveOverlay();
 
             // Setup ExoPlayer
             playerView = findViewById(R.id.player_view);
@@ -166,7 +300,9 @@
                 public void onPlaybackStateChanged(int playbackState) {
                     Log.d(TAG, "Playback state: " + getPlaybackStateName(playbackState));
                     if (playbackState == Player.STATE_READY) {
-                        playerView.showController();
+                        if (!currentIsLive) {
+                            playerView.showController();
+                        }
                         updateSubtitleMenu();
 
                         // CHANGE: Start/resume time accumulation if playing
@@ -176,6 +312,9 @@
                     } else if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_ENDED) {
                         // CHANGE: Pause accumulation on buffering or end
                         stopAccumulatingWatchTime();
+                    }
+                    if (playbackState == Player.STATE_ENDED && currentIsLive) {
+                        showLiveEndedState();
                     }
                 }
 
@@ -198,17 +337,28 @@
                     } else {
                         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     }
+                    if (currentIsLive) {
+                        updateLivePlayPauseIcon(isPlaying);
+                        if (isPlaying) {
+                            if (liveCenterPlayLayer != null) liveCenterPlayLayer.setVisibility(View.GONE);
+                            scheduleLiveControlsAutoHide();
+                        } else {
+                            if (liveCenterPlayLayer != null) liveCenterPlayLayer.setVisibility(View.VISIBLE);
+                            cancelLiveControlsAutoHide();
+                            showLiveControls();
+                        }
+                    }
                 }
 
                 @UnstableApi @Override
                 public void onPlayerError(androidx.media3.common.PlaybackException error) {
-                    Log.e(TAG, "Player error: " + error.getMessage(), error);
+                    logPlaybackError(error);
                     if (isDrmExpirationError(error) && !isRetryingPlayback) {
                         Log.w(DRM_TAG, "DRM expired - recovering");
                         clearCachedKeySetId();
                         isRetryingPlayback = true;
-                        // CHANGE: Updated call with videoId
-                        startPlayback(currentVideoUrl, currentLicenseUrl, currentAuthToken, currentVideoLibrary, currentVideoId, currentStreamType);
+                        // CHANGE: Updated call with videoId + isLive
+                        startPlayback(currentVideoUrl, currentLicenseUrl, currentAuthToken, currentVideoLibrary, currentVideoId, currentStreamType, currentIsLive);
                     } else {
                         stopPlayback();
                     }
@@ -356,15 +506,32 @@
 
 
         @UnstableApi
-        public void startPlayback(String videoUrl, String licenseUrl, String authToken, JsonObject videoLibrary, String videoId, String streamType) {
-            Log.d(TAG, "Starting Playback - URL: " + videoUrl + " | streamType: " + streamType);
+        public void startPlayback(String videoUrl, String licenseUrl, String authToken, JsonObject videoLibrary, String videoId, String streamType, boolean isLive) {
+            Log.d(TAG, "Starting Playback - URL: " + videoUrl + " | streamType: " + streamType + " | isLive: " + isLive);
             currentVideoUrl = videoUrl;
             currentLicenseUrl = licenseUrl;
             currentAuthToken = authToken;
             currentVideoLibrary = videoLibrary;
             currentVideoId = videoId;
             currentStreamType = streamType != null ? streamType : "dash";
+            currentIsLive = isLive;
             isRetryingPlayback = false;
+
+            // Playback cookie-auth (#3095/#3145): set the media origin now and pull the STB JWT from
+            // the web app's localStorage so the signer can fetch the signed media cookie. Best-effort;
+            // only affects gated /toqqer/static/post_videos/ URLs (prod media is untouched).
+            PlaybackSignatureManager.get().configureForPlayback(videoUrl, null);
+            try {
+                webView.evaluateJavascript(
+                        "(window.localStorage && localStorage.getItem('token')) || ''",
+                        value -> PlaybackSignatureManager.get()
+                                .configureForPlayback(videoUrl, unquoteJsString(value)));
+            } catch (Exception e) {
+                Log.w(TAG, "Could not read STB token from WebView: " + e.getMessage());
+            }
+
+            // Live vs VOD: web-style overlay for live, native exo controls for VOD
+            applyLiveModeUi(isLive, videoLibrary);
 
             // Reset watch time tracking
             watchedTimeMillis = 0;
@@ -413,6 +580,7 @@
             } catch (Exception e) {
                 Log.e(TAG, "Playback start error", e);
                 stopPlayback();
+                Toast.makeText(this, "Could not start playback", Toast.LENGTH_LONG).show();
             }
         }
 
@@ -613,8 +781,16 @@
             Log.d(DRM_TAG, "Fetching DRM init data from manifest: " + videoUrl);
 
             new Thread(() -> {
+                // Cookie-auth (#3095/#3145): this manifest fetch also hits the gated path, so make
+                // sure the signed cookie exists first. No-op for non-gated (prod) URLs.
+                PlaybackSignatureManager.get().ensureSignedBlocking(videoUrl);
                 DefaultHttpDataSource.Factory httpDataSourceFactory = new DefaultHttpDataSource.Factory();
                 androidx.media3.datasource.DataSource dataSource = httpDataSourceFactory.createDataSource();
+
+                String playbackCookie = PlaybackSignatureManager.get().cookieHeaderFor(videoUrl);
+                if (playbackCookie != null) {
+                    ((DefaultHttpDataSource) dataSource).setRequestProperty("Cookie", playbackCookie);
+                }
 
                 if (authToken != null && !authToken.isEmpty()) {
                     ((DefaultHttpDataSource) dataSource).setRequestProperty("X-AxDRM-Message", authToken);
@@ -698,6 +874,33 @@
 
 
         @UnstableApi
+        /** WebView.evaluateJavascript returns a JSON-encoded string ("..."/"null"); unwrap it. */
+        private static String unquoteJsString(String v) {
+            if (v == null || v.equals("null")) return "";
+            if (v.length() >= 2 && v.startsWith("\"") && v.endsWith("\"")) {
+                v = v.substring(1, v.length() - 1);
+            }
+            return v.replace("\\\"", "\"").replace("\\\\", "\\");
+        }
+
+        /** Periodically read the STB JWT from the WebView's localStorage and cache it in the signer. */
+        private void startJwtSync() {
+            Runnable r = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        webView.evaluateJavascript(
+                                "(window.localStorage && localStorage.getItem('token')) || ''",
+                                value -> PlaybackSignatureManager.get().setJwt(unquoteJsString(value)));
+                    } catch (Exception ignored) {
+                        // WebView may be paused during playback; the cached value persists.
+                    }
+                    jwtSyncHandler.postDelayed(this, 5000);
+                }
+            };
+            jwtSyncHandler.postDelayed(r, 1200);
+        }
+
         private void buildAndPlayMediaSource(String videoUrl, String licenseUrl, String authToken, byte[] keySetId) {
             boolean isHls = currentStreamType.equals("hls");
             Log.d(TAG, "Building media source... (type: " + currentStreamType + ")");
@@ -743,8 +946,11 @@
 
             MediaItem mediaItem = builder.build();
 
-            // Create the appropriate media source
-            DefaultHttpDataSource.Factory httpDataSourceFactory = new DefaultHttpDataSource.Factory();
+            // Create the appropriate media source.
+            // Cookie-auth (#3095/#3145): wrap the HTTP factory so ExoPlayer's manifest/segment/key
+            // fetches carry the signed media cookie. Pass-through for non-gated (prod) URLs.
+            HttpDataSource.Factory httpDataSourceFactory =
+                    new SigningHttpDataSourceFactory(new DefaultHttpDataSource.Factory());
             MediaSource mediaSource;
             if (isHls) {
                 mediaSource = new HlsMediaSource.Factory(httpDataSourceFactory)
@@ -818,6 +1024,60 @@
             }
         }
 
+        /**
+         * Logs a detailed, human-readable breakdown of a playback failure so we can tell
+         * exactly WHAT failed and WHICH url returned the bad response (e.g. a 404 manifest,
+         * segment or subtitle url). ExoPlayer wraps the real cause, so we walk the cause
+         * chain and pull the failing url + http status straight out of the data-source
+         * exception rather than relying on the generic "Source error" message.
+         */
+        @UnstableApi
+        private void logPlaybackError(androidx.media3.common.PlaybackException error) {
+            Log.e(TAG, "==================== PLAYBACK ERROR ====================");
+            Log.e(TAG, "Error code   : " + error.errorCode + " (" + error.getErrorCodeName() + ")");
+            Log.e(TAG, "Message      : " + error.getMessage());
+            Log.e(TAG, "Context      : videoId=" + currentVideoId
+                    + " | streamType=" + currentStreamType
+                    + " | isLive=" + currentIsLive);
+            Log.e(TAG, "Playing URL  : " + currentVideoUrl);
+            Log.e(TAG, "License URL  : " + currentLicenseUrl);
+
+            // Walk the cause chain to find the underlying HTTP failure (the real culprit).
+            boolean foundHttpCause = false;
+            Throwable cause = error.getCause();
+            while (cause != null) {
+                if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+                    HttpDataSource.InvalidResponseCodeException httpError =
+                            (HttpDataSource.InvalidResponseCodeException) cause;
+                    Log.e(TAG, "-------------------------------------------------------");
+                    Log.e(TAG, "HTTP FAILURE detected:");
+                    Log.e(TAG, "  Response code : " + httpError.responseCode
+                            + " " + httpError.responseMessage);
+                    Log.e(TAG, "  Failing URL   : " + httpError.dataSpec.uri);
+                    Log.e(TAG, "  Response hdrs : " + httpError.headerFields);
+                    foundHttpCause = true;
+                    break;
+                } else if (cause instanceof HttpDataSource.HttpDataSourceException) {
+                    HttpDataSource.HttpDataSourceException httpError =
+                            (HttpDataSource.HttpDataSourceException) cause;
+                    Log.e(TAG, "-------------------------------------------------------");
+                    Log.e(TAG, "HTTP/NETWORK FAILURE detected:");
+                    Log.e(TAG, "  Type          : " + cause.getClass().getSimpleName());
+                    Log.e(TAG, "  Failing URL   : " + httpError.dataSpec.uri);
+                    Log.e(TAG, "  Reason        : " + cause.getMessage());
+                    foundHttpCause = true;
+                    break;
+                }
+                cause = cause.getCause();
+            }
+
+            if (!foundHttpCause) {
+                Log.e(TAG, "No HTTP cause in chain - root cause: "
+                        + (error.getCause() != null ? error.getCause().toString() : "unknown"));
+            }
+            Log.e(TAG, "=======================================================", error);
+        }
+
         @UnstableApi
         private boolean isDrmExpirationError(androidx.media3.common.PlaybackException error) {
             // UPDATED: Changed from ExoPlaybackException to PlaybackException
@@ -842,9 +1102,17 @@
                 // CHANGE: Finalize watch time before stopping
                 stopAccumulatingWatchTime();
 
+                // Cookie-auth (#3095/#3145): stop the cookie-refresh timer for this playback.
+                PlaybackSignatureManager.get().stop();
+
                 exoPlayer.stop();
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 playerView.setVisibility(View.GONE);
+
+                // Hide live overlay & re-enable standard controller for next play
+                hideLiveOverlay();
+                playerView.setUseController(true);
+                currentIsLive = false;
 
                 // CHANGE: Send tracked data to web via JS bridge
                 if (currentVideoId != null && webView != null) {
@@ -934,6 +1202,11 @@
         protected void onDestroy() {
             super.onDestroy();
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            stopLiveViewerPolling();
+            if (liveViewerExecutor != null) {
+                liveViewerExecutor.shutdownNow();
+                liveViewerExecutor = null;
+            }
             if (exoPlayer != null) {
                 Log.d(TAG, "Activity destroyed - releasing ExoPlayer");
                 exoPlayer.release();
@@ -949,10 +1222,19 @@
                         float delta = (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP) ? 0.1f : -0.1f;
                         currentVolume = Math.max(0f, Math.min(1f, currentVolume + delta));
                         exoPlayer.setVolume(currentVolume);
-                        playerView.showController();
+                        if (currentIsLive) showLiveControls();
+                        else playerView.showController();
                         return true;
                     }
-                    playerView.showController();  // Show on any key
+                    if (currentIsLive) {
+                        if (handleLiveDpad(event)) return true;
+                    } else {
+                        playerView.showController();  // Show on any key
+                    }
+                }
+                if (currentIsLive) {
+                    // Let the focused live overlay button receive the key
+                    return super.dispatchKeyEvent(event);
                 }
                 return playerView.dispatchKeyEvent(event) || super.dispatchKeyEvent(event);
             }
@@ -976,4 +1258,332 @@
                 return "android_tv";
             }
         }
+
+        // =====================================================================
+        // ===================== LIVE OVERLAY HELPERS ==========================
+        // =====================================================================
+
+        private void setupLiveOverlay() {
+            liveOverlayRoot = findViewById(R.id.live_overlay_root);
+            liveTopBar = findViewById(R.id.live_top_bar);
+            liveBottomBar = findViewById(R.id.live_bottom_bar);
+            liveCenterPlayLayer = findViewById(R.id.live_center_play_layer);
+            liveEndedLayer = findViewById(R.id.live_ended_layer);
+            liveBackBtn = findViewById(R.id.live_back_btn);
+            livePlayPauseBtn = findViewById(R.id.live_play_pause_btn);
+            liveVolumeBtn = findViewById(R.id.live_volume_btn);
+            liveCenterPlayBtn = findViewById(R.id.live_center_play_btn);
+            liveIndicatorBtn = findViewById(R.id.live_indicator_btn);
+            liveEndedBackBtn = findViewById(R.id.live_ended_back_btn);
+            liveTitleText = findViewById(R.id.live_title_text);
+            liveTimeText = findViewById(R.id.live_time_text);
+            liveEndedTitle = findViewById(R.id.live_ended_title);
+            liveEndedChannel = findViewById(R.id.live_ended_channel);
+            liveViewersCount = findViewById(R.id.live_viewers_count);
+            liveViewersPill = findViewById(R.id.live_viewers_pill);
+
+            // Pulse animation for the LIVE dot (mirrors web @keyframes live-pulse)
+            liveDotPulse = new AlphaAnimation(1f, 0.4f);
+            liveDotPulse.setDuration(800);
+            liveDotPulse.setRepeatMode(Animation.REVERSE);
+            liveDotPulse.setRepeatCount(Animation.INFINITE);
+            liveDotPulse.setInterpolator(new LinearInterpolator());
+
+            View.OnClickListener backListener = v -> onBackPressed();
+            if (liveBackBtn != null) liveBackBtn.setOnClickListener(backListener);
+            if (liveEndedBackBtn != null) liveEndedBackBtn.setOnClickListener(backListener);
+
+            if (livePlayPauseBtn != null) {
+                livePlayPauseBtn.setOnClickListener(v -> toggleLivePlayPause());
+            }
+            if (liveCenterPlayBtn != null) {
+                liveCenterPlayBtn.setOnClickListener(v -> toggleLivePlayPause());
+            }
+            if (liveVolumeBtn != null) {
+                liveVolumeBtn.setOnClickListener(v -> toggleLiveMute());
+            }
+            if (liveIndicatorBtn != null) {
+                // No DVR seek wired in v1 — clicking LIVE pill is currently a no-op + reveals controls
+                liveIndicatorBtn.setOnClickListener(v -> showLiveControls());
+            }
+        }
+
+        @UnstableApi
+        private void applyLiveModeUi(boolean isLive, JsonObject videoLibrary) {
+            if (liveOverlayRoot == null) return;
+            if (isLive) {
+                playerView.setUseController(false);
+                playerView.setFocusable(false);
+                playerView.setFocusableInTouchMode(false);
+                liveOverlayRoot.setVisibility(View.VISIBLE);
+                if (liveEndedLayer != null) liveEndedLayer.setVisibility(View.GONE);
+                if (liveCenterPlayLayer != null) liveCenterPlayLayer.setVisibility(View.GONE);
+                populateLiveMetadata(videoLibrary);
+                setLiveIndicatorAtEdge(true);
+                showLiveControls();
+                focusLivePlayPauseDeferred();
+                startLiveViewerPolling();
+            } else {
+                playerView.setUseController(true);
+                playerView.setFocusable(true);
+                playerView.setFocusableInTouchMode(true);
+                liveOverlayRoot.setVisibility(View.GONE);
+                cancelLiveControlsAutoHide();
+                stopLiveViewerPolling();
+            }
+        }
+
+        private void focusLivePlayPauseDeferred() {
+            if (livePlayPauseBtn == null) return;
+            livePlayPauseBtn.post(() -> {
+                boolean ok = livePlayPauseBtn.requestFocus();
+                Log.d(TAG, "Live focus → play/pause: " + ok);
+            });
+        }
+
+        private void populateLiveMetadata(JsonObject videoLibrary) {
+            if (videoLibrary == null) return;
+            String title = readStr(videoLibrary, "videoTitle");
+            if (title.isEmpty()) title = readStr(videoLibrary, "title");
+            String channel = readStr(videoLibrary, "channelName");
+            int viewers = readInt(videoLibrary, "viewerCount", 0);
+            if (liveTitleText != null) liveTitleText.setText(title);
+            if (liveEndedTitle != null) liveEndedTitle.setText(title);
+            if (liveEndedChannel != null) liveEndedChannel.setText(channel);
+            updateLiveViewers(viewers);
+        }
+
+        private void updateLiveViewers(int viewers) {
+            if (liveViewersPill == null || liveViewersCount == null) return;
+            if (viewers > 0) {
+                liveViewersCount.setText(String.valueOf(viewers));
+                liveViewersPill.setVisibility(View.VISIBLE);
+            } else {
+                liveViewersPill.setVisibility(View.GONE);
+            }
+        }
+
+        private void updateLivePlayPauseIcon(boolean isPlaying) {
+            if (livePlayPauseBtn != null) {
+                livePlayPauseBtn.setImageResource(isPlaying ? R.drawable.ic_live_pause : R.drawable.ic_live_play);
+                livePlayPauseBtn.setContentDescription(isPlaying ? "Pause" : "Play");
+            }
+        }
+
+        private void toggleLivePlayPause() {
+            if (exoPlayer == null) return;
+            if (exoPlayer.isPlaying()) exoPlayer.pause(); else exoPlayer.play();
+            showLiveControls();
+        }
+
+        private void toggleLiveMute() {
+            if (exoPlayer == null) return;
+            boolean muted = exoPlayer.getVolume() == 0f;
+            exoPlayer.setVolume(muted ? currentVolume : 0f);
+            if (liveVolumeBtn != null) {
+                liveVolumeBtn.setImageResource(muted ? R.drawable.ic_live_volume : R.drawable.ic_live_volume_mute);
+            }
+            showLiveControls();
+        }
+
+        private void setLiveIndicatorAtEdge(boolean atEdge) {
+            if (liveIndicatorBtn == null) return;
+            liveIndicatorBtn.clearAnimation();
+            if (atEdge) {
+                liveIndicatorBtn.setBackgroundResource(R.drawable.bg_live_pill_red);
+                liveIndicatorBtn.setCompoundDrawablesWithIntrinsicBounds(R.drawable.dot_live_white, 0, 0, 0);
+                if (liveTimeText != null) liveTimeText.setText("Live");
+            } else {
+                liveIndicatorBtn.setBackgroundResource(R.drawable.bg_live_pill_grey);
+                liveIndicatorBtn.setCompoundDrawablesWithIntrinsicBounds(R.drawable.dot_live_grey, 0, 0, 0);
+            }
+        }
+
+        private void showLiveControls() {
+            if (!currentIsLive || liveTopBar == null || liveBottomBar == null) return;
+            liveControlsVisible = true;
+            liveTopBar.setVisibility(View.VISIBLE);
+            liveBottomBar.setVisibility(View.VISIBLE);
+            liveTopBar.animate().alpha(1f).setDuration(200).start();
+            liveBottomBar.animate().alpha(1f).setDuration(200).start();
+            scheduleLiveControlsAutoHide();
+        }
+
+        private void hideLiveControls() {
+            if (liveTopBar == null || liveBottomBar == null) return;
+            liveControlsVisible = false;
+            liveTopBar.animate().alpha(0f).setDuration(200).withEndAction(() -> liveTopBar.setVisibility(View.INVISIBLE)).start();
+            liveBottomBar.animate().alpha(0f).setDuration(200).withEndAction(() -> liveBottomBar.setVisibility(View.INVISIBLE)).start();
+        }
+
+        private void scheduleLiveControlsAutoHide() {
+            cancelLiveControlsAutoHide();
+            if (exoPlayer != null && exoPlayer.isPlaying()) {
+                liveHideHandler.postDelayed(this::hideLiveControls, LIVE_AUTO_HIDE_MS);
+            }
+        }
+
+        private void cancelLiveControlsAutoHide() {
+            liveHideHandler.removeCallbacksAndMessages(null);
+        }
+
+        private void hideLiveOverlay() {
+            if (liveOverlayRoot == null) return;
+            liveOverlayRoot.setVisibility(View.GONE);
+            cancelLiveControlsAutoHide();
+            stopLiveViewerPolling();
+        }
+
+        private void showLiveEndedState() {
+            if (liveEndedLayer == null) return;
+            liveTopBar.setVisibility(View.GONE);
+            liveBottomBar.setVisibility(View.GONE);
+            if (liveCenterPlayLayer != null) liveCenterPlayLayer.setVisibility(View.GONE);
+            liveEndedLayer.setVisibility(View.VISIBLE);
+            if (liveEndedBackBtn != null) liveEndedBackBtn.requestFocus();
+        }
+
+        @UnstableApi
+        private boolean handleLiveDpad(KeyEvent event) {
+            int code = event.getKeyCode();
+            // ENDED state: only BACK and OK act, all go back
+            if (liveEndedLayer != null && liveEndedLayer.getVisibility() == View.VISIBLE) {
+                if (code == KeyEvent.KEYCODE_BACK
+                        || code == KeyEvent.KEYCODE_DPAD_CENTER
+                        || code == KeyEvent.KEYCODE_ENTER) {
+                    onBackPressed();
+                    return true;
+                }
+                return false;
+            }
+            // BACK: first press hides visible controls; second press exits
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (liveControlsVisible) {
+                    hideLiveControls();
+                    return true;
+                }
+                return false; // bubble up to onBackPressed → stopPlayback
+            }
+            // Media keys
+            if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    || code == KeyEvent.KEYCODE_MEDIA_PLAY
+                    || code == KeyEvent.KEYCODE_MEDIA_PAUSE) {
+                toggleLivePlayPause();
+                return true;
+            }
+            // OK: if controls hidden, reveal+pause; if visible, let focused button handle it
+            if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                if (!liveControlsVisible) {
+                    showLiveControls();
+                    if (livePlayPauseBtn != null) livePlayPauseBtn.requestFocus();
+                    return true;
+                }
+                return false; // focused button handles click
+            }
+            // Any directional key reveals controls and lets focus traverse normally
+            if (code == KeyEvent.KEYCODE_DPAD_UP
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_LEFT
+                    || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (!liveControlsVisible) {
+                    showLiveControls();
+                    if (livePlayPauseBtn != null) livePlayPauseBtn.requestFocus();
+                    return true;
+                }
+                scheduleLiveControlsAutoHide();
+                return false;
+            }
+            return false;
+        }
+
+        private String readStr(JsonObject obj, String key) {
+            if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return "";
+            try { return obj.get(key).getAsString(); } catch (Exception e) { return ""; }
+        }
+
+        private int readInt(JsonObject obj, String key, int fallback) {
+            if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return fallback;
+            try { return obj.get(key).getAsInt(); } catch (Exception e) { return fallback; }
+        }
+
+        /** Called by WebAppInterface bridge to refresh viewer count on the pill. */
+        public void postLiveViewerCount(final int count) {
+            runOnUiThread(() -> updateLiveViewers(count));
+        }
+
+        private void startLiveViewerPolling() {
+            stopLiveViewerPolling();
+            if (currentVideoId == null || currentVideoId.isEmpty()) return;
+            if (liveViewerExecutor == null || liveViewerExecutor.isShutdown()) {
+                liveViewerExecutor = Executors.newSingleThreadExecutor();
+            }
+            final String streamId = currentVideoId;
+            final String url = buildLiveViewersUrl(streamId);
+            if (url == null) {
+                Log.w(TAG, "Skipping viewer poll — no API base URL available");
+                return;
+            }
+            Log.d(TAG, "Live viewer polling started: " + url);
+            Runnable tick = new Runnable() {
+                @Override
+                public void run() {
+                    if (!currentIsLive) return;
+                    if (liveViewerExecutor != null) {
+                        liveViewerExecutor.submit(() -> fetchAndPostViewerCount(url));
+                    }
+                    liveViewerHandler.postDelayed(this, LIVE_VIEWER_POLL_MS);
+                }
+            };
+            // First poll immediately, then on the cadence
+            liveViewerHandler.post(tick);
+        }
+
+        private void stopLiveViewerPolling() {
+            liveViewerHandler.removeCallbacksAndMessages(null);
+        }
+
+        private String buildLiveViewersUrl(String streamId) {
+            if (webView == null) return null;
+            String current = webView.getUrl();
+            if (current == null || current.isEmpty()) return null;
+            try {
+                URL u = new URL(current);
+                String origin = u.getProtocol() + "://" + u.getHost()
+                        + (u.getPort() == -1 ? "" : ":" + u.getPort());
+                return origin + "/api/v1/live/streams/" + streamId + "/viewers";
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to derive API base from " + current, e);
+                return null;
+            }
+        }
+
+        private void fetchAndPostViewerCount(String url) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.setRequestProperty("Accept", "application/json");
+                int code = conn.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    Log.w(TAG, "Viewer poll HTTP " + code);
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                }
+                JsonObject json = JsonParser.parseString(sb.toString()).getAsJsonObject();
+                JsonObject data = json.has("data") && json.get("data").isJsonObject()
+                        ? json.getAsJsonObject("data") : json;
+                final int count = readInt(data, "count", 0);
+                runOnUiThread(() -> updateLiveViewers(count));
+            } catch (Exception e) {
+                Log.w(TAG, "Viewer poll failed: " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+
     }

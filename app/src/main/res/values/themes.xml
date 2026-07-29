@@ -1,4 +1,8 @@
 <resources>
 
-    <style name="Theme.WebViewExoPlayerTVApp" parent="@style/Theme.Leanback" />
+    <style name="Theme.WebViewExoPlayerTVApp" parent="@style/Theme.Leanback">
+        <!-- Branded launch background so the pre-onCreate frame is the Home Cinema
+             splash instead of black (pre-Android-12; on 12+ see values-v31). -->
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
 </resources>
