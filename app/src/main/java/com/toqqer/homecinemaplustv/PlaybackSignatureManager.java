@@ -109,14 +109,18 @@ public final class PlaybackSignatureManager {
      * Safe to call from ExoPlayer loader threads. Never throws — failures are logged.
      */
     public void ensureSignedBlocking(String url) {
-        if (!isGatedMediaUrl(url)) return;
+        if (!isGatedMediaUrl(url)) { Log.d(TAG, "ensureSigned: not gated " + url); return; }
         String assetId = extractAssetId(url);
         if (assetId == null) {
             Log.w(TAG, "Gated URL with no recognizable assetId: " + url);
             return;
         }
         Long exp = assetExpiry.get(assetId);
-        if (exp != null && exp > System.currentTimeMillis() + 5_000L) return; // still fresh
+        if (exp != null && exp > System.currentTimeMillis() + 5_000L) {
+            Log.d(TAG, "ensureSigned: fresh " + assetId);
+            return; // still fresh
+        }
+        Log.d(TAG, "ensureSigned: signing " + assetId);
         signBlocking(assetId);
         scheduleRefresh(assetId);
     }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Top-right option button text (#3151): dim at rest, full white when focused. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true" android:color="#FFFFFF" />
+    <item android:state_pressed="true" android:color="#FFFFFF" />
+    <item android:color="#B3FFFFFF" />
+</selector>

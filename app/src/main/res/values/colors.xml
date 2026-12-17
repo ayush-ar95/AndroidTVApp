@@ -24,4 +24,9 @@
     <color name="live_progress_track">#33FFFFFF</color>
     <color name="live_scrim_top">#99000000</color>
     <color name="live_scrim_bottom">#B3000000</color>
+
+    <!-- Player OTT accent (#3151): HomeCinema brand red for the seek bar + dialog selection. -->
+    <color name="player_accent">#E50914</color>
+    <color name="player_seek_buffered">#66FFFFFF</color>
+    <color name="player_seek_track">#40FFFFFF</color>
 </resources>

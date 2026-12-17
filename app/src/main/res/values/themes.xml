@@ -5,4 +5,19 @@
              splash instead of black (pre-Android-12; on 12+ see values-v31). -->
         <item name="android:windowBackground">@drawable/splash_background</item>
     </style>
+
+    <!-- Player Settings dialog (#3151): dark translucent, D-pad friendly (Quality / Audio & Subtitles). -->
+    <style name="PlayerSettingsDialog" parent="Theme.AppCompat.Dialog.Alert">
+        <item name="colorAccent">@color/player_accent</item>
+        <!-- Remove the enforced min width so the panel wraps its content (compact, YouTube-like). -->
+        <item name="android:windowMinWidthMajor">0dp</item>
+        <item name="android:windowMinWidthMinor">0dp</item>
+        <!-- No show/hide animation on the settings popup. -->
+        <item name="android:windowAnimationStyle">@null</item>
+        <!-- Dark translucent panel (not the default gray card) so it matches the player and its
+             visible edge aligns exactly with the x/y we set (no inset/shadow offset). -->
+        <item name="android:windowBackground">@drawable/bg_player_popup</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowIsFloating">true</item>
+    </style>
 </resources>

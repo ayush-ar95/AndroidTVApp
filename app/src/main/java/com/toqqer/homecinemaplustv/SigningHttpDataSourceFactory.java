@@ -14,14 +14,22 @@ import java.util.Map;
 public class SigningHttpDataSourceFactory implements HttpDataSource.Factory {
 
     private final HttpDataSource.Factory delegate;
+    private final String licenseUrl;
+    private final String authToken;
 
     public SigningHttpDataSourceFactory(HttpDataSource.Factory delegate) {
+        this(delegate, null, null);
+    }
+
+    public SigningHttpDataSourceFactory(HttpDataSource.Factory delegate, String licenseUrl, String authToken) {
         this.delegate = delegate;
+        this.licenseUrl = licenseUrl;
+        this.authToken = authToken;
     }
 
     @Override
     public HttpDataSource createDataSource() {
-        return new SigningHttpDataSource(delegate.createDataSource());
+        return new SigningHttpDataSource(delegate.createDataSource(), licenseUrl, authToken);
     }
 
     @Override

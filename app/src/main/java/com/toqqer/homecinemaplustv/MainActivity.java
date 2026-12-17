@@ -100,6 +100,15 @@
         // so it's ready before playback (the WebView is paused during playback and can't be read then).
         private final android.os.Handler jwtSyncHandler =
                 new android.os.Handler(android.os.Looper.getMainLooper());
+        // Player UI (#3151): updates the remaining-time label while playing.
+        private final android.os.Handler remainingHandler =
+                new android.os.Handler(android.os.Looper.getMainLooper());
+        private final Runnable remainingUpdater = new Runnable() {
+            @Override public void run() {
+                updateRemainingTime();
+                remainingHandler.postDelayed(this, 500);
+            }
+        };
         private View splashOverlay;
         private View splashGlow;
         private View splashLogo;
@@ -275,7 +284,7 @@
             webView.addJavascriptInterface(new NativeBridge(), "NativeBridge");
             WebView.setWebContentsDebuggingEnabled(true);
 //              webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/@Gundu99/f");
-            // webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/");
+//             webView.loadUrl("https://dev.toqqer.com/toqqer/static/toqqer-ui/");
 
             // Cookie-auth (#3095/#3145): start caching the STB JWT from the WebView.
             startJwtSync();
@@ -291,6 +300,8 @@
             trackSelector = new DefaultTrackSelector(this);
             exoPlayer = new ExoPlayer.Builder(this)
                     .setTrackSelector(trackSelector)
+                    .setSeekBackIncrementMs(10_000)     // #3151: 10s skip buttons
+                    .setSeekForwardIncrementMs(10_000)
                     .build();
             playerView.setPlayer(exoPlayer);
 
@@ -380,6 +391,18 @@
             // Add dynamic timeout adjustment for settings submenu and reposition popup above
             androidx.media3.ui.PlayerControlView controller = playerView.findViewById(androidx.media3.ui.R.id.exo_controller);
             if (controller != null) {
+                // Player UI (#3151): dim unfocused controls / highlight the focused one. Driven in
+                // code (not view alpha via XML) because media3 resets button alpha on its updates.
+                setupPlayerControlFocus(controller);
+                playerView.setControllerVisibilityListener(
+                        (androidx.media3.ui.PlayerView.ControllerVisibilityListener) visibility -> {
+                            if (visibility == View.VISIBLE) playerView.postDelayed(() -> {
+                                reapplyControlDim();
+                                wireOptionButtons();
+                            }, 30);
+                        });
+                // Top-right option buttons (#3151): Quality + Audio & Subtitles (Hotstar-style).
+                wireOptionButtons();
                 android.widget.ImageButton settingsButton = controller.findViewById(androidx.media3.ui.R.id.exo_settings);
                 if (settingsButton != null) {
                     try {
@@ -498,6 +521,9 @@
                     } catch (Exception e) {
                         Log.e(TAG, "Error setting up settings button listener", e);
                     }
+                    // Player UI (#3151): open our own Settings menu (Quality + Subtitles) instead of
+                    // media3's default popup, which has no video-resolution option.
+                    settingsButton.setOnClickListener(v -> showPlayerSettingsMenu());
                 }
             }
 
@@ -544,6 +570,11 @@
                 webView.onPause();
                 webView.setVisibility(View.INVISIBLE);
                 playerView.setVisibility(View.VISIBLE);
+
+                // Player UI (#3151): bind title + metadata onto the new controller overlay (VOD).
+                bindPlayerMetadata();
+                remainingHandler.removeCallbacks(remainingUpdater);
+                remainingHandler.post(remainingUpdater);
 
                 // Parse and set aspect ratio
                 parseAndSetAspectRatio();
@@ -950,7 +981,7 @@
             // Cookie-auth (#3095/#3145): wrap the HTTP factory so ExoPlayer's manifest/segment/key
             // fetches carry the signed media cookie. Pass-through for non-gated (prod) URLs.
             HttpDataSource.Factory httpDataSourceFactory =
-                    new SigningHttpDataSourceFactory(new DefaultHttpDataSource.Factory());
+                    new SigningHttpDataSourceFactory(new DefaultHttpDataSource.Factory(), licenseUrl, authToken);
             MediaSource mediaSource;
             if (isHls) {
                 mediaSource = new HlsMediaSource.Factory(httpDataSourceFactory)
@@ -1104,6 +1135,7 @@
 
                 // Cookie-auth (#3095/#3145): stop the cookie-refresh timer for this playback.
                 PlaybackSignatureManager.get().stop();
+                remainingHandler.removeCallbacks(remainingUpdater);  // #3151: stop remaining-time updates
 
                 exoPlayer.stop();
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1134,6 +1166,11 @@
 
                 webView.setVisibility(View.VISIBLE);
                 webView.onResume();
+                // Restore D-pad focus to the WebView. On a failed playback the ExoPlayer view never
+                // took focus, so without this the WebView stays unfocused and the remote appears dead.
+                webView.post(new Runnable() {
+                    @Override public void run() { webView.requestFocus(); }
+                });
                 hasSubtitles = false;
                 isRetryingPlayback = false;
                 // CHANGE: Reset tracking vars
@@ -1229,6 +1266,27 @@
                     if (currentIsLive) {
                         if (handleLiveDpad(event)) return true;
                     } else {
+                        int kc = event.getKeyCode();
+                        // LEFT/RIGHT = 10s seek back/forward (#3151), like Hotstar — unless the user is
+                        // navigating the top buttons or actively scrubbing the seek bar.
+                        if (kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            View f = playerView.findFocus();
+                            boolean onNavButton = f != null && (f.getId() == R.id.player_btn_quality
+                                    || f.getId() == R.id.player_btn_audiosubs);
+                            boolean onSeekBar = f != null && f.getId() == androidx.media3.ui.R.id.exo_progress;
+                            if (!onNavButton && !onSeekBar) {
+                                if (kc == KeyEvent.KEYCODE_DPAD_LEFT) exoPlayer.seekBack();
+                                else exoPlayer.seekForward();
+                                playerView.showController();
+                                return true;
+                            }
+                        }
+                        // No on-screen play button (#3151): OK toggles play/pause when controls are hidden.
+                        if (kc == KeyEvent.KEYCODE_DPAD_CENTER && !playerView.isControllerFullyVisible()) {
+                            togglePlay();
+                            playerView.showController();
+                            return true;
+                        }
                         playerView.showController();  // Show on any key
                     }
                 }
@@ -1494,6 +1552,371 @@
                 return false;
             }
             return false;
+        }
+
+        // Player UI (#3151): the transport/action buttons to dim when unfocused.
+        private static final int[] PLAYER_CTRL_IDS = {
+                androidx.media3.ui.R.id.exo_rew,
+                androidx.media3.ui.R.id.exo_play_pause,
+                androidx.media3.ui.R.id.exo_ffwd,
+                androidx.media3.ui.R.id.exo_subtitle,
+                androidx.media3.ui.R.id.exo_settings,
+                androidx.media3.ui.R.id.exo_next
+        };
+
+        /** Attach focus listeners so the focused control is full-opacity and the rest are dimmed. */
+        private void setupPlayerControlFocus(View controller) {
+            for (int id : PLAYER_CTRL_IDS) {
+                View b = controller.findViewById(id);
+                if (b == null) continue;
+                b.setAlpha(b.hasFocus() ? 1f : 0.45f);
+                b.setOnFocusChangeListener((v, hasFocus) ->
+                        v.animate().alpha(hasFocus ? 1f : 0.45f).setDuration(150).start());
+            }
+            forceSkipIcons(controller);
+        }
+
+        /** media3 overrides exo_rew/exo_ffwd icons; force our 10s-skip icons back (#3151). */
+        private void forceSkipIcons(View controller) {
+            if (controller == null) return;
+            android.widget.ImageButton rew = controller.findViewById(androidx.media3.ui.R.id.exo_rew);
+            if (rew != null) rew.setImageResource(R.drawable.ic_skip_back_10);
+            android.widget.ImageButton ff = controller.findViewById(androidx.media3.ui.R.id.exo_ffwd);
+            if (ff != null) ff.setImageResource(R.drawable.ic_skip_forward_10);
+        }
+
+        /** Re-assert dim state — media3 resets button alpha whenever it (re)shows the controls. */
+        private void reapplyControlDim() {
+            if (playerView == null) return;
+            View controller = playerView.findViewById(androidx.media3.ui.R.id.exo_controller);
+            if (controller == null) return;
+            for (int id : PLAYER_CTRL_IDS) {
+                View b = controller.findViewById(id);
+                if (b != null) b.setAlpha(b.hasFocus() ? 1f : 0.45f);
+            }
+            forceSkipIcons(controller);
+        }
+
+        /** Player UI (#3151): our Settings menu — Quality (resolution) / Subtitles / Speed. */
+        private void showPlayerSettingsMenu() {
+            if (exoPlayer == null) return;
+            androidx.appcompat.app.AlertDialog dialog =
+                    new androidx.appcompat.app.AlertDialog.Builder(this, R.style.PlayerSettingsDialog)
+                            .setTitle("Settings")
+                            .setItems(new CharSequence[]{"Quality", "Audio", "Subtitles", "Speed"}, (d, which) -> {
+                                if (which == 0) showQualityDialog();
+                                else if (which == 1) showAudioDialog();
+                                else if (which == 2) showSubtitlesDialog();
+                                else showSpeedDialog();
+                            })
+                            .create();
+            positionBottomRight(dialog);
+            dialog.show();
+        }
+
+        /** Wire the top-right Quality / Audio&Subtitles buttons + center play hotspot
+         *  (controller inflates lazily, so re-run each time controls become visible). */
+        private void wireOptionButtons() {
+            if (playerView == null) return;
+            View c = playerView.findViewById(androidx.media3.ui.R.id.exo_controller);
+            if (c == null) return;
+            qualityButton = c.findViewById(R.id.player_btn_quality);
+            if (qualityButton != null) qualityButton.setOnClickListener(v -> showQualityDialog());
+            audioSubsButton = c.findViewById(R.id.player_btn_audiosubs);
+            if (audioSubsButton != null) audioSubsButton.setOnClickListener(v -> showAudioSubtitlesMenu());
+            // Invisible center play/pause hotspot: OK toggles playback; default focus (Hotstar-style).
+            View play = c.findViewById(R.id.player_btn_playpause);
+            if (play != null) {
+                play.setOnClickListener(v -> togglePlay());
+                if (openSettingsDialogs == 0) play.requestFocus();
+            }
+        }
+
+        /** Combined "Audio & Subtitles" chooser → opens the Audio or Subtitles picker. */
+        private void showAudioSubtitlesMenu() {
+            if (exoPlayer == null) return;
+            popupAnchor = audioSubsButton;
+            androidx.appcompat.app.AlertDialog dialog =
+                    new androidx.appcompat.app.AlertDialog.Builder(this, R.style.PlayerSettingsDialog)
+                            .setTitle("Audio & Subtitles")
+                            .setItems(new CharSequence[]{"Audio", "Subtitles"}, (d, which) -> {
+                                if (which == 0) showAudioDialog();
+                                else showSubtitlesDialog();
+                            })
+                            .create();
+            positionBottomRight(dialog);
+            dialog.show();
+        }
+
+        /** Video resolution picker (Auto + resolutions). Applies on selection; no OK/Cancel. */
+        @OptIn(markerClass = UnstableApi.class)
+        private void showQualityDialog() {
+            if (exoPlayer == null) return;
+            popupAnchor = qualityButton;
+            java.util.List<CharSequence> labels = new java.util.ArrayList<>();
+            java.util.List<androidx.media3.common.TrackGroup> groups = new java.util.ArrayList<>();
+            java.util.List<Integer> idxs = new java.util.ArrayList<>();
+            labels.add("Auto"); groups.add(null); idxs.add(-1);
+            for (androidx.media3.common.Tracks.Group g : exoPlayer.getCurrentTracks().getGroups()) {
+                if (g.getType() != androidx.media3.common.C.TRACK_TYPE_VIDEO) continue;
+                for (int i = 0; i < g.length; i++) {
+                    if (!g.isTrackSupported(i)) continue;
+                    labels.add(qualityLabel(g.getTrackFormat(i)));
+                    groups.add(g.getMediaTrackGroup());
+                    idxs.add(i);
+                }
+            }
+            int checked = overrideCheckedIndex(groups, idxs);
+            showChoiceDialog("Quality", labels, checked, (d, which) -> {
+                if (which == 0) applyTrackAuto(androidx.media3.common.C.TRACK_TYPE_VIDEO);
+                else applyTrackOverride(androidx.media3.common.C.TRACK_TYPE_VIDEO, groups.get(which), idxs.get(which));
+            });
+        }
+
+        /** Friendly resolution label: Low / SD / HD / Full HD / 4K. */
+        @OptIn(markerClass = UnstableApi.class)
+        private String qualityLabel(androidx.media3.common.Format format) {
+            int h = format.height;
+            if (h <= 0) return "Auto";
+            if (h >= 2160) return "4K";
+            if (h >= 1080) return "Full HD";
+            if (h >= 720) return "HD";
+            if (h >= 480) return "SD";
+            return "Low";
+        }
+
+        /** Subtitle picker (Off + languages). Applies on selection; no OK/Cancel. */
+        @OptIn(markerClass = UnstableApi.class)
+        private void showSubtitlesDialog() {
+            if (exoPlayer == null) return;
+            popupAnchor = audioSubsButton;
+            java.util.List<CharSequence> labels = new java.util.ArrayList<>();
+            java.util.List<androidx.media3.common.TrackGroup> groups = new java.util.ArrayList<>();
+            java.util.List<Integer> idxs = new java.util.ArrayList<>();
+            labels.add("Off"); groups.add(null); idxs.add(-1);
+            int checked = 0;
+            for (androidx.media3.common.Tracks.Group g : exoPlayer.getCurrentTracks().getGroups()) {
+                if (g.getType() != androidx.media3.common.C.TRACK_TYPE_TEXT) continue;
+                for (int i = 0; i < g.length; i++) {
+                    if (!g.isTrackSupported(i)) continue;
+                    labels.add(subtitleLabel(g.getTrackFormat(i)));
+                    groups.add(g.getMediaTrackGroup());
+                    idxs.add(i);
+                    if (g.isTrackSelected(i)) checked = labels.size() - 1;
+                }
+            }
+            showChoiceDialog("Subtitles", labels, checked, (d, which) -> {
+                if (which == 0) applyTrackOff(androidx.media3.common.C.TRACK_TYPE_TEXT);
+                else applyTrackOverride(androidx.media3.common.C.TRACK_TYPE_TEXT, groups.get(which), idxs.get(which));
+            });
+        }
+
+        /** Audio language picker. Applies on selection; no OK/Cancel. */
+        @OptIn(markerClass = UnstableApi.class)
+        private void showAudioDialog() {
+            if (exoPlayer == null) return;
+            popupAnchor = audioSubsButton;
+            java.util.List<CharSequence> labels = new java.util.ArrayList<>();
+            java.util.List<androidx.media3.common.TrackGroup> groups = new java.util.ArrayList<>();
+            java.util.List<Integer> idxs = new java.util.ArrayList<>();
+            int checked = 0;
+            for (androidx.media3.common.Tracks.Group g : exoPlayer.getCurrentTracks().getGroups()) {
+                if (g.getType() != androidx.media3.common.C.TRACK_TYPE_AUDIO) continue;
+                for (int i = 0; i < g.length; i++) {
+                    if (!g.isTrackSupported(i)) continue;
+                    labels.add(audioLabel(g.getTrackFormat(i)));
+                    groups.add(g.getMediaTrackGroup());
+                    idxs.add(i);
+                    if (g.isTrackSelected(i)) checked = labels.size() - 1;
+                }
+            }
+            if (labels.isEmpty()) { labels.add("Default"); groups.add(null); idxs.add(-1); }
+            showChoiceDialog("Audio", labels, checked, (d, which) -> {
+                androidx.media3.common.TrackGroup grp = groups.get(which);
+                if (grp != null) applyTrackOverride(androidx.media3.common.C.TRACK_TYPE_AUDIO, grp, idxs.get(which));
+            });
+        }
+
+        private String audioLabel(androidx.media3.common.Format f) {
+            if (f.label != null && !f.label.isEmpty()) return f.label;
+            if (f.language != null && !f.language.isEmpty())
+                return new java.util.Locale(f.language).getDisplayLanguage();
+            return "Audio";
+        }
+
+        private String subtitleLabel(androidx.media3.common.Format f) {
+            if (f.label != null && !f.label.isEmpty()) return f.label;
+            if (f.language != null && !f.language.isEmpty())
+                return new java.util.Locale(f.language).getDisplayLanguage();
+            return "Subtitle";
+        }
+
+        @OptIn(markerClass = UnstableApi.class)
+        private int overrideCheckedIndex(java.util.List<androidx.media3.common.TrackGroup> groups,
+                                         java.util.List<Integer> idxs) {
+            androidx.media3.common.TrackSelectionParameters p = exoPlayer.getTrackSelectionParameters();
+            for (int k = 1; k < groups.size(); k++) {
+                androidx.media3.common.TrackSelectionOverride o = p.overrides.get(groups.get(k));
+                if (o != null && o.trackIndices.contains(idxs.get(k))) return k;
+            }
+            return 0;
+        }
+
+        @OptIn(markerClass = UnstableApi.class)
+        private void applyTrackAuto(int type) {
+            exoPlayer.setTrackSelectionParameters(exoPlayer.getTrackSelectionParameters().buildUpon()
+                    .clearOverridesOfType(type).setTrackTypeDisabled(type, false).build());
+        }
+
+        @OptIn(markerClass = UnstableApi.class)
+        private void applyTrackOff(int type) {
+            exoPlayer.setTrackSelectionParameters(exoPlayer.getTrackSelectionParameters().buildUpon()
+                    .clearOverridesOfType(type).setTrackTypeDisabled(type, true).build());
+        }
+
+        @OptIn(markerClass = UnstableApi.class)
+        private void applyTrackOverride(int type, androidx.media3.common.TrackGroup group, int idx) {
+            exoPlayer.setTrackSelectionParameters(exoPlayer.getTrackSelectionParameters().buildUpon()
+                    .setTrackTypeDisabled(type, false)
+                    .setOverrideForType(new androidx.media3.common.TrackSelectionOverride(group, idx))
+                    .build());
+        }
+
+        /** Compact single-choice dialog — applies on selection, no OK/Cancel buttons. */
+        private void showChoiceDialog(String title, java.util.List<CharSequence> labels, int checked,
+                                      android.content.DialogInterface.OnClickListener onPick) {
+            androidx.appcompat.app.AlertDialog dialog =
+                    new androidx.appcompat.app.AlertDialog.Builder(this, R.style.PlayerSettingsDialog)
+                            .setTitle(title)
+                            .setSingleChoiceItems(labels.toArray(new CharSequence[0]), checked, (d, which) -> {
+                                onPick.onClick(d, which);
+                                d.dismiss();
+                            })
+                            .create();
+            positionBottomRight(dialog);
+            dialog.show();
+        }
+
+        /** Playback speed picker. */
+        private void showSpeedDialog() {
+            if (exoPlayer == null) return;
+            final float[] speeds = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
+            final CharSequence[] labels = {"0.5x", "0.75x", "Normal", "1.25x", "1.5x", "2x"};
+            float current = exoPlayer.getPlaybackParameters().speed;
+            int checked = 2; // Normal
+            for (int i = 0; i < speeds.length; i++) {
+                if (Math.abs(speeds[i] - current) < 0.01f) { checked = i; break; }
+            }
+            androidx.appcompat.app.AlertDialog dialog =
+                    new androidx.appcompat.app.AlertDialog.Builder(this, R.style.PlayerSettingsDialog)
+                            .setTitle("Speed")
+                            .setSingleChoiceItems(labels, checked, (d, which) -> {
+                                exoPlayer.setPlaybackSpeed(speeds[which]);
+                                d.dismiss();
+                            })
+                            .create();
+            positionBottomRight(dialog);
+            dialog.show();
+        }
+
+        private int openSettingsDialogs = 0;
+        private View qualityButton;
+        private View audioSubsButton;
+        private View popupAnchor;   // the top-right button a popup should drop below
+
+        /** Anchor a player dialog just below its trigger button (Hotstar-style), compact, no dim. */
+        private void positionBottomRight(android.app.Dialog dialog) {
+            final View anchor = popupAnchor;
+            // Apply window size/position AFTER show — the AlertDialog resets its width during show().
+            dialog.setOnShowListener(dlg -> {
+                android.view.Window w = dialog.getWindow();
+                if (w == null) return;
+                w.setDimAmount(0f);   // no full-screen dim — video/controls stay visible (YouTube-style)
+                android.view.WindowManager.LayoutParams lp = w.getAttributes();
+                float d = getResources().getDisplayMetrics().density;
+                lp.width = (int) (210 * d);   // compact, but wide enough for language names
+                if (anchor != null && anchor.isAttachedToWindow()) {
+                    // Drop the popup directly beneath its button, right edges aligned.
+                    int[] loc = new int[2];
+                    anchor.getLocationOnScreen(loc);
+                    int screenW = getResources().getDisplayMetrics().widthPixels;
+                    w.setGravity(android.view.Gravity.TOP | android.view.Gravity.END);
+                    lp.x = Math.max((int) (8 * d), screenW - (loc[0] + anchor.getWidth()));
+                    lp.y = loc[1] + anchor.getHeight() + (int) (6 * d);
+                } else {
+                    w.setGravity(android.view.Gravity.TOP | android.view.Gravity.END);
+                    lp.x = (int) (24 * d);
+                    lp.y = (int) (72 * d);
+                }
+                w.setAttributes(lp);
+            });
+            // Keep the player controls on screen while any settings dialog is open.
+            openSettingsDialogs++;
+            if (playerView != null) { playerView.setControllerShowTimeoutMs(0); playerView.showController(); }
+            dialog.setOnDismissListener(dlg -> {
+                openSettingsDialogs--;
+                if (openSettingsDialogs <= 0) {
+                    openSettingsDialogs = 0;
+                    if (playerView != null) { playerView.setControllerShowTimeoutMs(4000); playerView.showController(); }
+                }
+            });
+        }
+
+        /** Player UI (#3151): show remaining time (e.g. -1:44:56) on the right of the seek bar. */
+        private void updateRemainingTime() {
+            if (playerView == null || exoPlayer == null) return;
+            android.widget.TextView tv = playerView.findViewById(R.id.player_remaining);
+            if (tv == null) return;
+            long dur = exoPlayer.getDuration();
+            if (dur <= 0 || dur == androidx.media3.common.C.TIME_UNSET) { tv.setText(""); return; }
+            long rem = Math.max(0, dur - exoPlayer.getCurrentPosition());
+            tv.setText("-" + formatTime(rem));
+        }
+
+        /** Toggle play/pause (#3151 — the on-screen play button was removed). */
+        private void togglePlay() {
+            if (exoPlayer == null) return;
+            if (exoPlayer.isPlaying()) exoPlayer.pause(); else exoPlayer.play();
+        }
+
+        private String formatTime(long ms) {
+            long total = ms / 1000;
+            long h = total / 3600, m = (total % 3600) / 60, s = total % 60;
+            return h > 0
+                    ? String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+                    : String.format(java.util.Locale.US, "%d:%02d", m, s);
+        }
+
+        /** Player UI (#3151): show the title + a compact metadata line on the VOD controller. */
+        private void bindPlayerMetadata() {
+            if (playerView == null || currentVideoLibrary == null) return;
+            android.widget.TextView titleView = playerView.findViewById(R.id.player_title);
+            android.widget.TextView subtitleView = playerView.findViewById(R.id.player_subtitle);
+            if (titleView != null) titleView.setText(readStr(currentVideoLibrary, "title"));
+            if (subtitleView != null) {
+                String sub = buildPlayerSubtitle(currentVideoLibrary);
+                subtitleView.setText(sub);
+                subtitleView.setVisibility(sub.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+        }
+
+        /** Build "Season 1 · Episode 1 · Category · Year · 23min" from whatever fields exist. */
+        private String buildPlayerSubtitle(JsonObject lib) {
+            java.util.List<String> parts = new java.util.ArrayList<>();
+            String season = readStr(lib, "season_number");
+            String episode = readStr(lib, "episode_number");
+            if (!season.isEmpty() && !episode.isEmpty()) {
+                parts.add("Season " + season + " · Episode " + episode);
+            }
+            String category = readStr(lib, "category");
+            if (!category.isEmpty()) parts.add(category);
+            String year = readStr(lib, "year");
+            if (!year.isEmpty() && !"0".equals(year)) parts.add(year);
+            String pg = readStr(lib, "pg_rating");
+            if (!pg.isEmpty() && !"NA".equalsIgnoreCase(pg)) parts.add(pg);
+            String duration = readStr(lib, "modifiedDuration");
+            if (!duration.isEmpty() && !"NA".equalsIgnoreCase(duration)) parts.add(duration);
+            return android.text.TextUtils.join("   ·   ", parts);
         }
 
         private String readStr(JsonObject obj, String key) {

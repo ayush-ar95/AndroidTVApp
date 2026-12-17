@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Player control icons (#3151): dim when not focused, full white when focused.
+     Uses icon tint (not view alpha) so it doesn't fight media3's own alpha management. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true" android:color="#FFFFFF" />
+    <item android:color="#73FFFFFF" />
+</selector>

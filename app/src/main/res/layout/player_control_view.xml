@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  VOD player controller (OpenProject #3151) — Hotstar-style.
+  Top: title + metadata (left), Quality / Audio & Subtitles buttons (right).
+  No center transport. Bottom: brand-red seek bar with position + remaining.
+  Keeps media3 @id/exo_progress + @id/exo_position so PlayerControlView drives the seek bar.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <!-- ===== Top bar: title (left) + option buttons (right) ===== -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@drawable/scrim_top_bar"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="32dp"
+        android:paddingTop="18dp"
+        android:paddingEnd="28dp"
+        android:paddingBottom="22dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/player_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:maxWidth="820dp"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                tools:text="Kalki 2898 AD" />
+
+            <TextView
+                android:id="@+id/player_subtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:letterSpacing="0.02"
+                android:maxLines="1"
+                android:maxWidth="820dp"
+                android:textColor="@color/live_text_dim"
+                android:textSize="11sp"
+                tools:text="Sci-Fi Epic · 2025" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/player_btn_quality"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_pill_focus"
+            android:clickable="true"
+            android:focusable="true"
+            android:nextFocusLeft="@id/player_btn_quality"
+            android:nextFocusRight="@id/player_btn_audiosubs"
+            android:nextFocusDown="@id/player_btn_playpause"
+            android:paddingStart="14dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="8dp"
+            android:text="Quality"
+            android:textColor="@color/player_pill_text"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/player_btn_audiosubs"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_pill_focus"
+            android:clickable="true"
+            android:focusable="true"
+            android:nextFocusLeft="@id/player_btn_quality"
+            android:nextFocusRight="@id/player_btn_audiosubs"
+            android:nextFocusDown="@id/player_btn_playpause"
+            android:paddingStart="14dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="8dp"
+            android:text="Audio &amp; Subtitles"
+            android:textColor="@color/player_pill_text"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- ===== Center: invisible play/pause hotspot (Hotstar-style) =====
+         Renders nothing, but is focusable so OK toggles playback. Default focus. -->
+    <View
+        android:id="@+id/player_btn_playpause"
+        android:layout_width="120dp"
+        android:layout_height="120dp"
+        android:layout_gravity="center"
+        android:background="@android:color/transparent"
+        android:clickable="true"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
+        android:nextFocusUp="@id/player_btn_quality"
+        android:nextFocusDown="@id/exo_progress"
+        android:nextFocusLeft="@id/player_btn_playpause"
+        android:nextFocusRight="@id/player_btn_playpause" />
+
+    <!-- ===== Bottom bar: seek only ===== -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/scrim_bottom_bar"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="32dp"
+        android:paddingTop="48dp"
+        android:paddingEnd="32dp"
+        android:paddingBottom="26dp">
+
+        <TextView
+            android:id="@id/exo_position"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFeatureSettings="tnum"
+            android:letterSpacing="0.03"
+            android:textColor="#E8E8E8"
+            android:textSize="12sp"
+            tools:text="1:16:04" />
+
+        <androidx.media3.ui.DefaultTimeBar
+            android:id="@id/exo_progress"
+            android:layout_width="0dp"
+            android:layout_height="24dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
+            android:layout_weight="1"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:nextFocusUp="@id/player_btn_playpause"
+            android:nextFocusDown="@id/exo_progress"
+            app:bar_height="3dp"
+            app:buffered_color="@color/player_seek_buffered"
+            app:played_color="@color/player_accent"
+            app:scrubber_color="#FFFFFF"
+            app:scrubber_dragged_size="16dp"
+            app:scrubber_enabled_size="12dp"
+            app:unplayed_color="@color/player_seek_track" />
+
+        <TextView
+            android:id="@+id/player_remaining"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFeatureSettings="tnum"
+            android:letterSpacing="0.03"
+            android:textColor="#E8E8E8"
+            android:textSize="12sp"
+            tools:text="-1:44:56" />
+    </LinearLayout>
+
+</FrameLayout>
